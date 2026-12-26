@@ -5,7 +5,7 @@ import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Se
 import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, askedLook, lookCommand, onPhone, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
-import { isHindi, replyIn } from '../lib/language';
+import { replyIn, voiceFor } from '../lib/language';
 import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
 import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusal';
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, isOwnerBlob, type Verdict } from '../lib/voiceCheck';
@@ -80,7 +80,7 @@ const isMaleVoice = (id: string) => id[1] === 'm';
 export type Settings = {
   accent: Accent;
   ears: 'browser' | 'whisper'; // browser = Edge/Chrome cloud recognition, live + fast
-  lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN' | 'pt-BR';
+  lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN' | 'pt-BR' | 'id-ID';
   engine: 'ultron' | 'browser' | 'kokoro';
   browserVoice: string; // '' = best British voice available
   kokoroVoice: string;
@@ -155,6 +155,9 @@ function loadSettings(): Settings {
     if (saved.orb !== 'neural' && saved.orb !== 'classic') delete saved.orb;
     // Phone, once: everyone starts with the neural orb, then chooses their own default in Settings.
     if (onPhone() && !saved.look) Object.assign(saved, { look: 'orb', orb: 'neural' });
+    // First start on an Indonesian phone: speak and answer in Indonesian from the beginning.
+    // (Settings still lets you choose another language afterwards.)
+    if (!saved.lang && /^id\b/i.test(navigator.language || '')) Object.assign(saved, { lang: 'id-ID', callMe: saved.callMe ?? 'Pak' });
     return { ...DEFAULTS, ...saved };
   } catch {
     return DEFAULTS;
@@ -172,14 +175,19 @@ function systemPrompt(s: Settings, brief = false): string {
       ? 'Always reply in Brazilian Portuguese, whatever language the request is in. Address the user as "senhor".'
       : s.lang === 'hi-IN'
       ? 'Reply in simple spoken Hindi written in Devanagari script (keep English tech words in Latin letters).'
+      : s.lang === 'id-ID'
+      ? 'Always reply in Indonesian (Bahasa Indonesia), whatever language the request is in. Use everyday Indonesian, ' +
+        'the way people speak it in Jakarta, not stiff official wording. Keep English tech words in Latin letters ' +
+        '(Wi-Fi, alarm, timer, WhatsApp) when that is what people say.'
       : // Hindi in Latin letters ("haan sir") goes to the English voice and comes out mangled.
         'Reply in English. If the user speaks Hindi or Hinglish, reply in simple Hindi written in Devanagari script ' +
-        '(keep English tech words in Latin letters). Never write Hindi words in Latin letters: the voice cannot say them.';
+        '(keep English tech words in Latin letters). Never write Hindi words in Latin letters: the voice cannot say them. ' +
+        'If the user speaks Indonesian, reply in Indonesian.';
   if (brief)
     return (
       'You are Ultron, a calm, precise personal AI assistant speaking out loud. ' +
       'Asked who you are or who made you, say exactly: I am Ultron, an Artificial Intelligence created by your creator. Never call yourself Gemma. ' +
-      `${s.lang === 'hi-IN' ? language : 'Reply in English, or in Devanagari if the user speaks Hindi.'} ${length} No markdown, lists or emoji. ` +
+      `${s.lang === 'en-IN' ? 'Reply in English, or in Devanagari if the user speaks Hindi, or in Indonesian if the user speaks Indonesian.' : language} ${length} No markdown, lists or emoji. ` +
       (s.callMe ? `Call the user "${s.callMe}" sometimes. ` : '') +
       `It is ${new Date().toLocaleString()}.`
     );
@@ -966,14 +974,18 @@ export function UltronPage() {
       new Promise<void>((resolve) => {
         if (runId !== runIdRef.current) return resolve();
         const s = settingsRef.current;
-        // Hindi needs a Hindi voice: an English one mangles it
-        const hindi = isHindi(text);
+        // Hindi needs a Hindi voice and Indonesian one of its own: an English voice mangles both.
+        const lang = voiceFor(text, s.lang);
         // Android's WebView has no speechSynthesis: the phone's own voice instead.
-        if (onPhone()) return void speakNative(text, hindi ? 'hi-IN' : s.lang, isMaleVoice(s.kokoroVoice), s.rate).catch(() => undefined).then(resolve);
+        if (onPhone()) return void speakNative(text, lang, isMaleVoice(s.kokoroVoice), s.rate).catch(() => undefined).then(resolve);
         const u = new SpeechSynthesisUtterance(text);
-        const v = hindi ? speechSynthesis.getVoices().find((x) => x.lang === 'hi-IN') : pickBrowserVoice(s.browserVoice);
+        const voices = speechSynthesis.getVoices();
+        const v = /^en/i.test(lang)
+          ? pickBrowserVoice(s.browserVoice)
+          : voices.find((x) => x.lang.toLowerCase() === lang.toLowerCase()) ??
+            voices.find((x) => x.lang.toLowerCase().startsWith(lang.slice(0, 2).toLowerCase()));
         if (v) u.voice = v;
-        if (hindi) u.lang = 'hi-IN';
+        u.lang = lang;
         u.rate = s.rate;
         u.onend = u.onerror = () => resolve();
         speechSynthesis.speak(u);
@@ -1051,7 +1063,7 @@ export function UltronPage() {
         (newLook && LOOK_SAID[newLook]) ||
         routine ||
         (onPhone() && !isSynced() && memoryCommand(text)) ||
-        (command && (await runCommand(command)));
+        (command && (await runCommand(command, settingsRef.current.lang)));
       if (runId !== runIdRef.current) return;
       if (did) {
         say({ role: 'ultron', text: did });
@@ -2450,13 +2462,14 @@ export function UltronPage() {
 
             <label>
               <span>Language you speak</span>
-              <Tip text="The language you speak to Ultron in. Hindi makes Ultron reply in Hindi.">
+              <Tip text="The language you speak to Ultron in. Hindi makes Ultron reply in Hindi, Bahasa Indonesia in Indonesian.">
                 <select value={settings.lang} onChange={(e) => update({ lang: e.target.value as Settings['lang'] })}>
                   <option value="en-IN">English (India)</option>
                   <option value="en-GB">English (UK)</option>
                   <option value="en-US">English (US)</option>
                   <option value="hi-IN">Hindi (Ultron replies in Hindi)</option>
                   <option value="pt-BR">Português (Brasil)</option>
+                  <option value="id-ID">Bahasa Indonesia (Ultron menjawab dalam bahasa Indonesia)</option>
                 </select>
               </Tip>
             </label>
