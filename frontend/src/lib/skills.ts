@@ -17,7 +17,7 @@ const load = (): string[] => {
 const save = (items: string[]) => localStorage.setItem(MEMORY, JSON.stringify(items.slice(-50)));
 const words = (s: string): string[] => s.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
 // What Ultron remembers goes to your AI with each question, so these never get in.
-const SECRET = /\b(passwords?|passcode|pin|otp|cvv|card number)\b|पासवर्ड|पिन|(?:\d[ -]?){12,}/iu;
+const SECRET = /\b(passwords?|passcode|pin|otp|cvv|card number|kata sandi|sandi|nomor kartu|kode otp)\b|पासवर्ड|पिन|(?:\d[ -]?){12,}/iu;
 
 /** "Remember that …", "what do you remember", "forget …": done here, no AI. Null when it is something else. */
 export function memoryCommand(said: string): string | null {
@@ -47,6 +47,37 @@ export function memoryCommand(said: string): string | null {
     save(items.filter((x) => x !== hits[0]));
     return `Forgotten: ${hits[0]}.`;
   }
+  return indonesianMemory(text, items);
+}
+
+/** The same three things in Indonesian: "ingat bahwa …", "apa yang kamu ingat", "lupakan …". */
+function indonesianMemory(text: string, items: string[]): string | null {
+  const marked = text.match(/^ingat(?: bahwa| kalau| kalo)\s+(.{3,200})$/i) ?? text.match(/^ingat:\s*(.{3,200})$/i);
+  const plain = marked ? null : text.match(/^ingat (.{3,200})$/i);
+  const m = marked ?? plain;
+  if (m && !(plain && /^(?:apa|kapan|bagaimana|gimana|siapa|dimana|mengapa|kenapa|kalau|jika|kamu|anda|saya)\b/i.test(m[1]))) {
+    if (SECRET.test(m[1])) return 'Saya tidak menyimpan kata sandi, kode, atau nomor kartu.';
+    save([...items.filter((x) => x.toLowerCase() !== m![1].toLowerCase()), m[1]]);
+    return `Saya ingat: ${m[1]}.`;
+  }
+  if (/^(?:apa (?:yang )?(?:kamu|anda) (?:ingat|tahu)(?: tentang saya)?|kamu ingat apa(?: saja)?|apa saja yang (?:kamu|anda) ingat)$/i.test(text))
+    return items.length ? `Anda pernah minta saya mengingat: ${items.join('; ')}.` : 'Belum ada yang Anda minta saya ingat.';
+  if (/^(?:hapus|lupakan) (?:semua )?ingatan(?: (?:tentang )?saya)?$|^hapus semua(?: ingatan)?$/i.test(text)) {
+    save([]);
+    return 'Selesai. Semua yang Anda minta saya ingat sudah dihapus.';
+  }
+  if (/^lupakan semuanya(?: tentang saya)?$/i.test(text))
+    return items.length ? `Itu akan menghapus ${items.length === 1 ? 'satu hal' : `semua ${items.length} hal`} yang saya ingat. Untuk melakukannya, katakan: hapus semua ingatan.` : 'Tidak ada yang perlu dilupakan.';
+  const gone = text.match(/^(?:lupakan|hapus ingatan tentang|hapus) (.{3,100})$/i);
+  if (gone && !/^(?:itu|ini|semua)$/i.test(gone[1])) {
+    const want = words(gone[1]).filter((w) => !/^(?:yang|di|itu|ini|saya|aku|tentang|soal|dan|atau|dari|untuk|adalah)$/.test(w));
+    if (!want.length) return null;
+    const hits = items.filter((x) => want.every((w) => words(x).includes(w)));
+    if (!hits.length) return null;
+    if (hits.length > 1) return `Saya ingat ${hits.length} hal seperti itu: ${hits.join('; ')}. Yang mana?`;
+    save(items.filter((x) => x !== hits[0]));
+    return `Sudah dilupakan: ${hits[0]}.`;
+  }
   return null;
 }
 
@@ -73,9 +104,14 @@ export type Want = { kind: 'weather' | 'news' | 'web'; query: string };
 
 /** What has to be looked up for this question, or null when the AI can answer from what it knows. */
 export function wants(said: string): Want | null {
-  const text = said.trim().replace(/^(?:(?:hey|ok|okay)\s+)?(?:ultron[\s,.!]+)?(?:(?:please|can you|could you)\s+)*/i, '').replace(/[\s.!?]+$/, '');
+  const text = said.trim().replace(/^(?:(?:hey|ok|okay)\s+)?(?:ultron[\s,.!]+)?(?:(?:please|can you|could you|tolong|mohon|coba)\s+)*/i, '').replace(/[\s.!?]+$/, '');
   if (/\b(?:weather|forecast|temperature outside)\b|\b(?:will it|is it going to|is it) rain(?:ing)?\b|मौसम/iu.test(text)) {
     const place = text.match(/\b(?:in|for|at) (?!(?:the )?(?:morning|evening|afternoon|weekend|next|today|tomorrow|tonight)\b)([\p{L}\p{M} .'-]{2,50}?)(?= (?:today|tomorrow|tonight|now|right now|this|next|on)\b|$)/iu);
+    return { kind: 'weather', query: place ? place[1].trim() : '' };
+  }
+  // Indonesian: "cuaca di Jakarta hari ini", "prakiraan cuaca besok".
+  if (/\b(?:cuaca|prakiraan cuaca|ramalan cuaca|suhu udara|temperatur)\b/iu.test(text)) {
+    const place = text.match(/\b(?:di|untuk|daerah|kota|sekitar) (?!(?:sini|sana|situ|rumah|kantor|luar|dalam|atas|bawah|pagi|siang|sore|malam|hari ini|besok|nanti|sekarang)\b)([\p{L}\p{M} .'-]{2,50}?)(?= (?:hari ini|besok|lusa|sekarang|nanti|pagi|siang|sore|malam|minggu ini)\b|$)/iu);
     return { kind: 'weather', query: place ? place[1].trim() : '' };
   }
   let m = text.match(/\b(?:news|headlines)\b(?: (?:about|on|from|of|in|for) (.{2,80}))?/i);
@@ -83,10 +119,16 @@ export function wants(said: string): Want | null {
     const topic = (m[1] ?? text.match(/(?:latest|today'?s?|the) (.{2,40}?) (?:news|headlines)$/i)?.[1] ?? '').replace(/^(?:today|the world)$/i, '');
     return { kind: 'news', query: topic.replace(/^(?:latest|top|today'?s?)$/i, '').trim() };
   }
+  // Indonesian: "berita hari ini", "berita tentang sepak bola".
+  m = text.match(/\b(?:berita|kabar terbaru|kabar hari ini|headline)\b(?: (?:terbaru|hari ini|terkini))?(?: (?:tentang|soal|mengenai|dari) (.{2,80}))?/i);
+  if (m) return { kind: 'news', query: (m[1] ?? '').trim() };
   m = text.match(/^(?:(?:search|look)(?: up)?(?: (?:the )?(?:web|internet|online))?(?: for)?|google|look up) (?!(?:my|in|on|at)\b)(.{2,150}?)(?: (?:and|then) tell me.*)?$/i);
   if (m) return { kind: 'web', query: m[1] };
+  // Indonesian: "cari resep rendang", "carikan harga bitcoin".
+  m = text.match(/^(?:cari(?:kan)?|telusuri|googling|tanya google) (?:di (?:internet|web|google) )?(.{2,150}?)(?: (?:lalu|dan) (?:kasih tahu|beri tahu|jelaskan).*)?$/i);
+  if (m) return { kind: 'web', query: m[1] };
   // Things that change: what the AI learned long ago would be wrong.
-  if (words(text).length >= 3 && /\b(?:latest|currently|current (?:price|president|prime minister|ceo|champion|version|score)|right now|today'?s|price of|who won|live score|score of|release date|stock price|exchange rate)\b/i.test(text) && !/\b(?:my|your|you)\b/i.test(text))
+  if (words(text).length >= 3 && /\b(?:latest|currently|current (?:price|president|prime minister|ceo|champion|version|score)|right now|today'?s|price of|who won|live score|score of|release date|stock price|exchange rate|harga|siapa (?:yang )?menang|juara dunia|skor|kurs)\b/i.test(text) && !/\b(?:my|your|you)\b/i.test(text))
     return { kind: 'web', query: text };
   return null;
 }
@@ -132,7 +174,17 @@ async function weather(place: string, signal: AbortSignal): Promise<string> {
 const ASK_CITY = 'You don’t know the user’s city. Ask which city they mean.';
 
 /** The phone's own code fetches these two: web pages may not. The addresses are fixed there. */
-const lookup = async (kind: 'web' | 'news', query: string): Promise<string> => (await invoke<{ page?: string }>('plugin:ultroncommand|lookup', { kind, query })).page ?? '';
+const lookup = async (kind: 'web' | 'news', query: string): Promise<string> =>
+  (await invoke<{ page?: string }>('plugin:ultroncommand|lookup', { kind, query, lang: chosenLang() })).page ?? '';
+
+/** The language chosen in Settings, for the news feed: '' before settings are saved. */
+function chosenLang(): string {
+  try {
+    return (JSON.parse(localStorage.getItem('ultron.settings') || '{}').lang as string | undefined) ?? '';
+  } catch {
+    return '';
+  }
+}
 
 async function web(query: string, signal: AbortSignal): Promise<string[]> {
   const found = readResults(await lookup('web', query).catch(() => ''));

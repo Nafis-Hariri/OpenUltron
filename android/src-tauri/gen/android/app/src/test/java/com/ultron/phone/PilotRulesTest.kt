@@ -107,9 +107,9 @@ class PilotRulesTest {
     @Test fun aPlainFirstAppNeedsNoAi() {
         val apps = listOf("Instagram", "YouTube", "YouTube Music", "Camera", "Settings")
         fun app(said: String) = PilotRules.firstApp(said, apps)
-        for (said in listOf("Open Instagram and open reels", "open instagram", "Please open Instagram, then go to reels", "launch Instagram app and like a post", "Instagram kholo aur reels dikhao", "Instagram खोलो")) assertEquals(said, "Instagram", app(said))
+        for (said in listOf("Open Instagram and open reels", "open instagram", "Please open Instagram, then go to reels", "launch Instagram app and like a post", "Instagram kholo aur reels dikhao", "Instagram खोलो", "buka Instagram dan buka reels", "tolong buka aplikasi Instagram")) assertEquals(said, "Instagram", app(said))
         assertEquals("YouTube Music", app("open YouTube Music and play a song"))
-        for (said in listOf("open camera settings", "open the door", "like the post in Instagram", "open Instagrammer", "scroll down", "")) assertNull(said, app(said))
+        for (said in listOf("open camera settings", "open the door", "like the post in Instagram", "open Instagrammer", "scroll down", "buka kunci layar", "")) assertNull(said, app(said))
     }
 
     @Test fun aSlowAiStillCounts() {

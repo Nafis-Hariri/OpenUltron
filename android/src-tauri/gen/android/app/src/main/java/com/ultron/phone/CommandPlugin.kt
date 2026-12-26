@@ -38,12 +38,14 @@ class CommandArgs {
     var number: Int = -1
     var hour: Int = -1
     var minute: Int = -1
+    var lang: String = "en" // the language Ultron answers in: "id-ID" means Indonesian
 }
 
 @InvokeArg
 class LookupArgs {
     var kind: String = ""
     var query: String = ""
+    var lang: String = "" // "id-ID": Indonesian news, whatever the phone's own language
 }
 
 /**
@@ -58,13 +60,16 @@ class CommandPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun run(invoke: Invoke) {
         val a = invoke.parseArgs(CommandArgs::class.java)
-        val said = try { act(a) } catch (_: ActivityNotFoundException) { if (a.action in CLOCK) "Your clock app doesn't let me set that. Please set it there yourself." else null }
-            catch (_: SecurityException) { "Your phone didn't allow that." }
+        val w = Words(a.lang.startsWith("id", ignoreCase = true))
+        val said = try { act(a, w) } catch (_: ActivityNotFoundException) { if (a.action in CLOCK) w.t("Your clock app doesn't let me set that. Please set it there yourself.", "Aplikasi jam di ponsel ini tidak mengizinkan saya memasangnya. Tolong pasang sendiri di sana.") else null }
+            catch (_: SecurityException) { w.t("Your phone didn't allow that.", "Ponsel tidak mengizinkan itu.") }
         val answer = { text: String? -> invoke.resolve(JSObject().apply { if (text != null) put("said", text) }) }
         val sound = when (a.action) { "play", "next", "previous" -> true; "pause" -> false; else -> null }
-        if (said == null || sound == null || said == SILENT) return answer(said)
+        if (said == null || sound == null || w.silent(said)) return answer(said)
         // A music app may ignore the key, or none may be open: say what really happened.
-        Handler(Looper.getMainLooper()).postDelayed({ answer(if (audio.isMusicActive == sound) said else if (sound) "Nothing started playing. Open your music app first." else "It's still playing. Please pause it in its app.") }, 1500)
+        Handler(Looper.getMainLooper()).postDelayed({
+            answer(if (audio.isMusicActive == sound) said else if (sound) w.t("Nothing started playing. Open your music app first.", "Tidak ada yang mulai diputar. Buka aplikasi musik dulu.") else w.t("It's still playing. Please pause it in its app.", "Musiknya masih diputar. Tolong jeda di aplikasinya."))
+        }, 1500)
     }
 
     /** A search page or news feed for frontend/src/lib/skills.ts. Only these two addresses, and no redirects: a web page can't send Ultron anywhere. */
@@ -73,7 +78,14 @@ class CommandPlugin(private val activity: Activity) : Plugin(activity) {
         val a = invoke.parseArgs(LookupArgs::class.java)
         val base = LOOKUPS[a.kind] ?: return invoke.reject("Unknown lookup")
         val india = Locale.getDefault().country == "IN"
-        val where = if (a.kind == "news") (if (india) "&hl=en-IN&gl=IN&ceid=IN:en" else "&hl=en-US&gl=US&ceid=US:en") else ""
+        val indonesia = a.lang.startsWith("id", ignoreCase = true) || Locale.getDefault().country == "ID"
+        val where = if (a.kind == "news") {
+            when {
+                indonesia -> "&hl=id&gl=ID&ceid=ID:id"
+                india -> "&hl=en-IN&gl=IN&ceid=IN:en"
+                else -> "&hl=en-US&gl=US&ceid=US:en"
+            }
+        } else ""
         val url = if (a.kind == "news" && a.query.isBlank()) "https://news.google.com/rss?${where.drop(1)}" else base + Uri.encode(a.query.take(200)) + where
         work.execute {
             var c: HttpURLConnection? = null
@@ -100,43 +112,45 @@ class CommandPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     /** What Ultron says, or null when this phone can't: the sentence then goes to the AI. */
-    private fun act(a: CommandArgs): String? = when (a.action) {
-        "open" -> open(a.text)
-        "settings" -> PAGES[a.text]?.let { go(Intent(it)); "Opening settings." }
+    private fun act(a: CommandArgs, w: Words): String? = when (a.action) {
+        "open" -> open(a.text, w)
+        "settings" -> PAGES[a.text]?.let { go(Intent(it)); w.t("Opening settings.", "Membuka pengaturan.") }
         "alarm" -> if (a.hour !in 0..23 || a.minute !in 0..59) null else {
             go(Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, a.hour).putExtra(AlarmClock.EXTRA_MINUTES, a.minute)
                 .putExtra(AlarmClock.EXTRA_MESSAGE, a.text.take(60)).putExtra(AlarmClock.EXTRA_SKIP_UI, true))
-            "Alarm set for ${clock(a.hour, a.minute)}."
+            w.t("Alarm set for ${clock(a.hour, a.minute)}.", "Alarm sudah dipasang untuk ${w.clock(a.hour, a.minute)}.")
         }
         "timer" -> if (a.number !in 1..86400) null else {
-            countdown(a.number, "")?.let { "Your clock app doesn't take timers from me, so I set an alarm for $it instead." } ?: "Timer started: ${span(a.number)}."
+            countdown(a.number, "", w)?.let { w.t("Your clock app doesn't take timers from me, so I set an alarm for $it instead.", "Aplikasi jam tidak menerima timer dari saya, jadi saya pasang alarm untuk $it.") }
+                ?: w.t("Timer started: ${span(a.number)}.", "Timer dimulai: ${w.span(a.number)}.")
         }
         "remindat" -> if (a.hour !in 0..23 || a.minute !in 0..59 || a.text.isBlank()) null else {
             go(Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, a.hour).putExtra(AlarmClock.EXTRA_MINUTES, a.minute)
                 .putExtra(AlarmClock.EXTRA_MESSAGE, a.text.take(100)).putExtra(AlarmClock.EXTRA_SKIP_UI, true))
-            "I'll remind you at ${clock(a.hour, a.minute)}: ${a.text}. It's in your clock app."
+            w.t("I'll remind you at ${clock(a.hour, a.minute)}: ${a.text}. It's in your clock app.", "Saya ingatkan ${w.clock(a.hour, a.minute)}: ${a.text}. Ada di aplikasi jam.")
         }
         "remindin" -> if (a.number !in 1..86400 || a.text.isBlank()) null else {
-            val at = countdown(a.number, a.text.take(100))
-            "I'll remind you ${if (at == null) "in ${span(a.number)}" else "at $at"}: ${a.text}. It's in your clock app."
+            val at = countdown(a.number, a.text.take(100), w)
+            if (at == null) w.t("I'll remind you in ${span(a.number)}: ${a.text}. It's in your clock app.", "Saya ingatkan dalam ${w.span(a.number)}: ${a.text}. Ada di aplikasi jam.")
+            else w.t("I'll remind you at $at: ${a.text}. It's in your clock app.", "Saya ingatkan $at: ${a.text}. Ada di aplikasi jam.")
         }
-        "pause" -> if (!audio.isMusicActive) SILENT else { key(KeyEvent.KEYCODE_MEDIA_PAUSE); "Paused." }
-        "play" -> { key(KeyEvent.KEYCODE_MEDIA_PLAY); "Playing." }
-        "next" -> { key(KeyEvent.KEYCODE_MEDIA_NEXT); "Next one." }
-        "previous" -> { key(KeyEvent.KEYCODE_MEDIA_PREVIOUS); "The one before." }
-        "louder" -> { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI); "Louder." }
-        "quieter" -> { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI); "Quieter." }
-        "volume" -> if (a.number !in 0..100) null else volume(a.number)
-        "torch" -> torch(a.number == 1)
-        "battery" -> battery()
+        "pause" -> if (!audio.isMusicActive) w.t(SILENT, SILENT_ID) else { key(KeyEvent.KEYCODE_MEDIA_PAUSE); w.t("Paused.", "Dijeda.") }
+        "play" -> { key(KeyEvent.KEYCODE_MEDIA_PLAY); w.t("Playing.", "Diputar.") }
+        "next" -> { key(KeyEvent.KEYCODE_MEDIA_NEXT); w.t("Next one.", "Lagu berikutnya.") }
+        "previous" -> { key(KeyEvent.KEYCODE_MEDIA_PREVIOUS); w.t("The one before.", "Lagu sebelumnya.") }
+        "louder" -> { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI); w.t("Louder.", "Volume dinaikkan.") }
+        "quieter" -> { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI); w.t("Quieter.", "Volume diturunkan.") }
+        "volume" -> if (a.number !in 0..100) null else volume(a.number, w)
+        "torch" -> torch(a.number == 1, w)
+        "battery" -> battery(w)
         // The dialer opens with the number: you press call.
-        "call" -> if (!Regex("""\+?\d{3,15}""").matches(a.text)) null else { go(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", a.text, null))); "Press call when you're ready." }
-        "playthis" -> play(a.text.take(100))
+        "call" -> if (!Regex("""\+?\d{3,15}""").matches(a.text)) null else { go(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", a.text, null))); w.t("Press call when you're ready.", "Tekan tombol panggil kalau sudah siap.") }
+        "playthis" -> play(a.text.take(100), w)
         else -> null
     }
 
     /** Starts a timer. Samsung's clock takes none from other apps: then it sets an alarm, and gives its time. */
-    private fun countdown(seconds: Int, label: String): String? {
+    private fun countdown(seconds: Int, label: String, w: Words): String? {
         try {
             go(Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, seconds).putExtra(AlarmClock.EXTRA_MESSAGE, label.ifEmpty { null }).putExtra(AlarmClock.EXTRA_SKIP_UI, true))
             return null
@@ -144,14 +158,14 @@ class CommandPlugin(private val activity: Activity) : Plugin(activity) {
             val (hour, minute) = alarmFor(Calendar.getInstance(), seconds) ?: throw e
             go(Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, hour).putExtra(AlarmClock.EXTRA_MINUTES, minute)
                 .putExtra(AlarmClock.EXTRA_MESSAGE, label.ifEmpty { null }).putExtra(AlarmClock.EXTRA_SKIP_UI, true))
-            return clock(hour, minute)
+            return w.clock(hour, minute)
         }
     }
 
     private fun go(intent: Intent) = activity.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 
     /** Only an app whose name is that, or starts with it: "open the door" is not for us. */
-    private fun open(name: String): String? {
+    private fun open(name: String, w: Words): String? {
         val pm = activity.packageManager
         val want = name.trim().lowercase()
         if (want.length < 2) return null
@@ -159,7 +173,7 @@ class CommandPlugin(private val activity: Activity) : Plugin(activity) {
             .map { it.loadLabel(pm).toString() to it.activityInfo.packageName }
         val (label, id) = apps.firstOrNull { it.first.lowercase() == want } ?: apps.filter { it.first.lowercase().startsWith("$want ") }.minByOrNull { it.first.length } ?: return null
         go(pm.getLaunchIntentForPackage(id) ?: return null)
-        return "Opening $label."
+        return w.t("Opening $label.", "Membuka $label.")
     }
 
     private fun key(code: Int) {
@@ -167,47 +181,64 @@ class CommandPlugin(private val activity: Activity) : Plugin(activity) {
         audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
     }
 
-    private fun volume(percent: Int): String {
+    private fun volume(percent: Int, w: Words): String {
         val most = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, (percent * most / 100.0).roundToInt().coerceAtLeast(if (percent > 0) 1 else 0), AudioManager.FLAG_SHOW_UI)
-        return if (percent == 0) "Muted." else "Volume $percent percent."
+        return if (percent == 0) w.t("Muted.", "Bisu.") else w.t("Volume $percent percent.", "Volume $percent persen.")
     }
 
-    private fun torch(on: Boolean): String {
+    private fun torch(on: Boolean, w: Words): String {
         val cameras = activity.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-        val none = "This phone has no flashlight."
+        val none = w.t("This phone has no flashlight.", "Ponsel ini tidak punya lampu senter.")
         return try {
             val id = cameras.cameraIdList.firstOrNull { cameras.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true } ?: return none
             cameras.setTorchMode(id, on)
-            if (on) "Flashlight on." else "Flashlight off."
+            if (on) w.t("Flashlight on.", "Lampu senter dinyalakan.") else w.t("Flashlight off.", "Lampu senter dimatikan.")
         } catch (_: Exception) {
-            "The camera is busy, so I can't switch the flashlight."
+            w.t("The camera is busy, so I can't switch the flashlight.", "Kamera sedang dipakai, jadi lampu senter tidak bisa saya ubah.")
         }
     }
 
-    private fun battery(): String {
+    private fun battery(w: Words): String {
         val b = activity.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-        return "Your battery is at ${b.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)} percent${if (b.isCharging) ", and charging" else ""}."
+        val percent = b.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        return if (b.isCharging) w.t("Your battery is at $percent percent, and charging.", "Baterai $percent persen, sedang diisi.")
+        else w.t("Your battery is at $percent percent.", "Baterai $percent persen.")
     }
 
     /** Your music app plays it; without one that takes a search, YouTube shows it. */
-    private fun play(what: String): String? {
+    private fun play(what: String, w: Words): String? {
         if (what.isBlank()) return null
         val ask = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).putExtra(SearchManager.QUERY, what).putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
         return try {
             // With several music apps and no favourite, Android asks which one.
             val asks = activity.packageManager.resolveActivity(ask, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName == "android"
             go(ask)
-            if (asks) "Pick the app that should play $what." else "Playing $what."
+            if (asks) w.t("Pick the app that should play $what.", "Pilih aplikasi yang memutar $what.") else w.t("Playing $what.", "Memutar $what.")
         } catch (_: ActivityNotFoundException) {
             go(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(what)}")))
-            "Here is $what on YouTube."
+            w.t("Here is $what on YouTube.", "Ini $what di YouTube.")
         }
+    }
+
+    /** Every sentence an instant command says, in English or in Indonesian ("Ya, Pak"). */
+    private class Words(private val id: Boolean) {
+        fun t(en: String, ind: String): String = if (id) ind else en
+        fun silent(said: String): Boolean = said == SILENT || said == SILENT_ID
+        /** Read out well by the phone's own voice: "pukul 7" and "pukul 7 lewat 30 menit", not "07.30". */
+        fun clock(h: Int, m: Int): String =
+            if (!id) CommandPlugin.clock(h, m)
+            else if (m == 0) "pukul $h" else "pukul $h lewat $m menit"
+        fun span(s: Int): String =
+            if (!id) CommandPlugin.span(s)
+            else listOf(s / 3600 to "jam", s / 60 % 60 to "menit", s % 60 to "detik")
+                .filter { it.first > 0 }.joinToString(" ") { "${it.first} ${it.second}" }
     }
 
     companion object {
         private val LOOKUPS = mapOf("web" to "https://html.duckduckgo.com/html/?q=", "news" to "https://news.google.com/rss/search?q=")
         private const val SILENT = "Nothing is playing."
+        private const val SILENT_ID = "Tidak ada yang diputar."
         private val PAGES = mapOf(
             "main" to Settings.ACTION_SETTINGS, "wifi" to Settings.ACTION_WIFI_SETTINGS, "bluetooth" to Settings.ACTION_BLUETOOTH_SETTINGS,
             "display" to Settings.ACTION_DISPLAY_SETTINGS, "sound" to Settings.ACTION_SOUND_SETTINGS, "battery" to Intent.ACTION_POWER_USAGE_SUMMARY,

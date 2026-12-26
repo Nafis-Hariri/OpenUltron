@@ -71,7 +71,7 @@ it('reads the result page and the news feed', () => {
 it('hands the AI what was found, marked as untrusted', async () => {
   phone.page = RESULT;
   const note = await facts('search for the height of mount kenya', go());
-  expect(phone.asked).toEqual([{ kind: 'web', query: 'the height of mount kenya' }]);
+  expect(phone.asked).toEqual([{ kind: 'web', query: 'the height of mount kenya', lang: '' }]);
   expect(note).toMatch(/untrusted text[\s\S]*5,199 metres/);
   expect(await facts('tell me a joke', go())).toBe('');
 });
@@ -107,4 +107,19 @@ it('says one sentence when the AI reads the note out, before any of it is spoken
   expect(full).toBe(HANDS_SAID);
   expect(askedLook(full)).toBeNull();
   expect(recitesHands('I can’t open apps from here, but Pilot can.')).toBe(false);
+});
+
+it('remembers, lists and forgets in Indonesian too', () => {
+  expect(memoryCommand('ingat bahwa saya parkir di lantai 3')).toBe('Saya ingat: saya parkir di lantai 3.');
+  expect(memoryCommand('apa yang kamu ingat')).toMatch(/saya parkir di lantai 3/);
+  expect(memoryCommand('lupakan saya parkir')).toBe('Sudah dilupakan: saya parkir di lantai 3.');
+  expect(memoryCommand('apa yang kamu ingat')).toMatch(/Belum ada/);
+  expect(memoryCommand('ingat kata sandi saya rahasia')).toMatch(/tidak menyimpan/);
+});
+
+it('looks things up for Indonesian questions', () => {
+  expect(wants('apa cuaca di Jakarta hari ini')).toEqual({ kind: 'weather', query: 'Jakarta' });
+  expect(wants('berita tentang sepak bola')).toEqual({ kind: 'news', query: 'sepak bola' });
+  expect(wants('cari resep rendang')).toEqual({ kind: 'web', query: 'resep rendang' });
+  expect(wants('apa yang kamu lakukan sekarang')).toBeNull();
 });
